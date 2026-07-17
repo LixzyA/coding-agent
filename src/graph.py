@@ -1,0 +1,43 @@
+"""Module-scope graph construction for LangGraph Server/Studio.
+
+Loads the plan-then-execute coding-agent graph:
+    START -> planner -> executor -> step_router -> (executor | reporter) -> END
+
+``executor`` loops over the planner's ActionPlan list one step per superstep;
+``step_router`` hands off to ``reporter`` once the plan is exhausted or the
+iteration cap is hit.
+"""
+
+import logging
+import os
+
+from dotenv import load_dotenv
+from langgraph.graph import END, START, StateGraph
+
+from src.agent import CodingAgent
+from src.state import State as AgentState
+
+load_dotenv()
+
+# ponytail: model id via env var with a sane default; HF_TOKEN still required at runtime.
+DEFAULT_MODEL_ID = os.getenv("HF_MODEL_ID", "google/gemma-4-31B-it")
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(filename)s:%(lineno)d - %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+agent = CodingAgent()
+agent.init_model(repo_id=DEFAULT_MODEL_ID)
+
+builder = StateGraph(AgentState)
+builder.add_node("planner", agent.planner)
+builder.add_node("executor", agent.executor)
+builder.add_node("reporter", agent.reporter)
+builder.add_edge(START, "planner")
+builder.add_edge("planner", "executor")
+builder.add_conditional_edges("executor", agent.step_router, ["executor", "reporter"])
+builder.add_edge("reporter", END)
+graph = builder.compile(name="coding-agent")
