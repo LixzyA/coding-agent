@@ -62,6 +62,11 @@ convention = "google"
 [tool.ruff.lint.isort]
 known-first-party = ["utils", "graph"]
 
+[tool.mypy]
+mypy_path = "$MYPY_CONFIG_FILE_DIR/src"
+files = ["src/utils", "src/graph.py"]
+strict = true
+
 [dependency-groups]
 dev = [
     "anyio>=4.7.0",

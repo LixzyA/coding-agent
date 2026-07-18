@@ -25,7 +25,7 @@ uv run pytest tests/integration_tests     # exercises graph.ainvoke — needs HF
 uv run ruff check .             # lint
 uv run ruff format .             # format
 uv run ruff check --select I --fix .  # import sort
-uv run mypy --strict src/        # type check (CI gate)
+uv run mypy --strict            # type check (CI gate; config in pyproject.toml)
 uv run codespell --toml pyproject.toml   # spell check (CI runs on src/ + README.md)
 ```
 
