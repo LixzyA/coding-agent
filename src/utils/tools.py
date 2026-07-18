@@ -100,6 +100,12 @@ def run_terminal(cmd: str, cwd: str = ".", timeout: float = 30.0) -> dict[str, o
             "stdout": "",
             "stderr": f"cwd escapes workspace: {cwd}",
         }
+    
+    if os.name == "nt":
+        argv = ["cmd", "/c", cmd]
+    else:
+        argv = shlex.split(cmd)
+
     try:
         proc = subprocess.run(
             argv,

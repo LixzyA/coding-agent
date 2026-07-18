@@ -8,8 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from agent.agent import CodingAgent
-from agent.tools import (
+
+from utils.agent import CodingAgent
+from utils.tools import (
     _safe_resolve,
     read_file,
     run_terminal,
@@ -76,7 +77,7 @@ class TestTools:
             _safe_resolve("../../etc/passwd", tmp_path)
 
     def test_read_write_in_workspace(self, tmp_path: Path) -> None:
-        with patch("agent.tools.WORKSPACE", tmp_path):
+        with patch("utils.tools.WORKSPACE", tmp_path):
             w = write_file("test.txt", "hello", root=tmp_path)
             assert "wrote" in w
             r = read_file("test.txt", root=tmp_path)
@@ -90,7 +91,7 @@ class TestTools:
         assert think("hello") == "hello"
 
     def test_run_terminal_allowed(self, tmp_path: Path) -> None:
-        with patch("agent.tools.WORKSPACE", tmp_path):
+        with patch("utils.tools.WORKSPACE", tmp_path):
             out = run_terminal("echo hello")
             assert out["returncode"] == 0
             assert "hello" in str(out["stdout"])
@@ -102,7 +103,7 @@ class TestTools:
 
     def test_run_terminal_timeout(self) -> None:
         with patch(
-            "agent.tools.subprocess.run",
+            "utils.tools.subprocess.run",
             side_effect=subprocess.TimeoutExpired(["sleep"], 0.01),
         ):
             out = run_terminal("sleep 999", timeout=0.01)
