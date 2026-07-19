@@ -37,16 +37,18 @@ Make wrappers mirror the above: `make test`, `make test TEST_FILE=tests/unit_tes
 **Entrypoint:** `langgraph.json` declares `"agent": "./src/graph.py:graph"` — the module-level
 `graph` object is what LangGraph Server/Studio loads.
 
-**Graph:** `START → planner → executor → step_router → (executor | reporter) → END`. Each
-invocation of `executor` processes one plan step; `step_router` loops back until the plan
-is exhausted or the iteration cap (`MAX_ITER=5`) fires.
+**Graph:** `START → planner → plan_router → (executor → step_router → (executor | reporter)) | reporter → END`.
+The planner may emit a single `direct_answer` step when the task needs no tool use; `plan_router`
+then routes straight to the reporter, skipping the executor entirely. Each invocation of
+`executor` processes one plan step; `step_router` loops back until the plan is exhausted or the
+iteration cap (`MAX_ITER=5`) fires.
 
 ### Key modules
 
 | File | Role |
 |------|------|
 | `src/graph.py` | Module-scope graph construction. Instantiates `CodingAgent`, calls `init_model`, wires nodes. |
-| `src/agent.py` | `CodingAgent` — `planner` (LLM → JSON plan via HuggingFace), `executor` (deterministic dispatch), `reporter` (LLM summary), `step_router` (conditional), `_parse_plan` (defensive JSON extractor). |
+| `src/agent.py` | `CodingAgent` — `planner` (LLM → JSON plan via HuggingFace), `executor` (deterministic dispatch), `reporter` (LLM summary, or verbatim `direct_answer` passthrough), `plan_router` + `step_router` (conditional), `_parse_plan` (defensive JSON extractor). |
 | `src/state.py` | `State` TypedDict (messages, plan, current_step, execution_history, terminal_output, test_results, linter_errors, edited_file, opened_file, status, iterations) + `ActionPlan` BaseModel. |
 | `src/tools.py` | Sandboxed plain functions: `read_file`, `write_file`, `run_terminal`, `think`, `ripgrep`. Also exports `@tool`-wrapped variants (`ripgrep_tool`, `read_file_tool`, …) for ReAct consumers (unused by the current graph). |
 
@@ -55,6 +57,12 @@ is exhausted or the iteration cap (`MAX_ITER=5`) fires.
 The planner LLM receives a strict prompt: output ONLY a JSON array of step objects like
 `{"action_name": "read_file", "args": {"path": "foo.py"}}`. `_parse_plan` strips markdown
 fences and stray prose before parsing. Unparseable input → single `think` fallback step.
+
+When the task needs no tool use, the planner emits a single
+`{"action_name": "direct_answer", "args": {"answer": "..."}}` step. `plan_router` then
+routes straight to `reporter`, which emits the answer verbatim — skipping the executor and
+the LLM summary entirely. This is the short-circuit that prevents wasteful execution when
+the model can answer the prompt directly.
 
 ### Executor dispatch
 

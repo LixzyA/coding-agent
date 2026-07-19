@@ -1,11 +1,13 @@
 """Module-scope graph construction for LangGraph Server/Studio.
 
 Loads the plan-then-execute coding-agent graph:
-    START -> planner -> executor -> step_router -> (executor | reporter) -> END
+    START -> planner -> plan_router -> (executor -> step_router -> (executor | reporter)) | reporter -> END
 
-``executor`` loops over the planner's ActionPlan list one step per superstep;
-``step_router`` hands off to ``reporter`` once the plan is exhausted or the
-iteration cap is hit.
+``planner`` may short-circuit: when it emits a ``direct_answer`` step (the task
+needs no tool use), ``plan_router`` routes straight to ``reporter`` and the
+executor never runs. ``executor`` otherwise loops over the planner's ActionPlan
+list one step per superstep; ``step_router`` hands off to ``reporter`` once the
+plan is exhausted or the iteration cap is hit.
 """
 
 import logging
@@ -37,7 +39,7 @@ builder.add_node("planner", agent.planner)
 builder.add_node("executor", agent.executor)
 builder.add_node("reporter", agent.reporter)
 builder.add_edge(START, "planner")
-builder.add_edge("planner", "executor")
+builder.add_conditional_edges("planner", agent.plan_router, ["executor", "reporter"])
 builder.add_conditional_edges("executor", agent.step_router, ["executor", "reporter"])
 builder.add_edge("reporter", END)
 graph = builder.compile(name="coding-agent")

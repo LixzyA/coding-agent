@@ -11,7 +11,9 @@ from pydantic import BaseModel
 class ActionPlan(BaseModel):
     """Plan for each user query."""
 
-    action_name: Literal["read_file", "write_file", "run_terminal", "think"]
+    action_name: Literal[
+        "read_file", "write_file", "run_terminal", "think", "direct_answer"
+    ]
     args: dict[str, Any]
 
 

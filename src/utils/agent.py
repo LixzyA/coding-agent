@@ -30,15 +30,19 @@ SYSTEM_PROMPT = (
 )
 
 PLANNER_PROMPT = """You plan a coding task as a STRICT JSON array of steps. Each step is:
-{"action_name": "<read_file | write_file | run_terminal | think>", "args": {...}}
+{"action_name": "<read_file | write_file | run_terminal | think | direct_answer>", "args": {...}}
 
-- read_file:    {"path": "<relative path>"}
-- write_file:   {"path": "<relative path>", "content": "<full new file text>"}
-- run_terminal: {"cmd": "<command>"}  # allowed: rg, ls, cat, find, grep, python, pip, uv, ruff, mypy, pytest, git
-- think:        {"thought": "<reasoning>"}
+- read_file:     {"path": "<relative path>"}
+- write_file:    {"path": "<relative path>", "content": "<full new file text>"}
+- run_terminal:  {"cmd": "<command>"}  # allowed: rg, ls, cat, find, grep, python, pip, uv, ruff, mypy, pytest, git
+- think:         {"thought": "<reasoning>"}
+- direct_answer: {"answer": "<your full answer to the user>"}  # use ONLY when the task needs no file or tool action
 
-Rules: output ONLY the JSON array, no markdown fences, no prose. Prefer read_file
-to inspect before write_file. After edits, verify with run_terminal (ruff/mypy/pytest)."""
+Rules: output ONLY the JSON array, no markdown fences, no prose. If the task can be
+answered directly without reading, writing, or running anything, output a single
+direct_answer step with your full answer and nothing else — do not plan tool steps.
+Otherwise, prefer read_file to inspect before write_file, then verify edits with
+run_terminal (ruff/mypy/pytest)."""
 
 REPORTER_PROMPT = (
     "Summarize the execution history for the task into a concise final answer "
@@ -47,7 +51,7 @@ REPORTER_PROMPT = (
 
 MAX_ITER = 5
 
-_VALID_ACTIONS = {"read_file", "write_file", "run_terminal", "think"}
+_VALID_ACTIONS = {"read_file", "write_file", "run_terminal", "think", "direct_answer"}
 
 
 class CodingAgent:
@@ -113,6 +117,17 @@ class CodingAgent:
             "iterations": state.get("iterations", 0) + 1,
         }
 
+    def plan_router(self, state: State) -> str:
+        """Route after the planner: skip execution when the model answered directly.
+
+        If the planner's first step is a ``direct_answer``, the task needs no tool
+        use — hand straight to the reporter and never enter the executor.
+        """
+        plan = state.get("plan") or []
+        if plan and plan[0].action_name == "direct_answer":
+            return "reporter"
+        return "executor"
+
     def executor(self, state: State) -> dict[str, Any]:
         """Execute the current plan step deterministically; advance the cursor."""
         plan: list[ActionPlan] = state.get("plan") or []
@@ -171,7 +186,17 @@ class CodingAgent:
         }
 
     def reporter(self, state: State) -> dict[str, Any]:
-        """Summarize execution history into a final assistant message."""
+        """Summarize execution history into a final assistant message.
+
+        Short-circuits when the planner already answered directly: the answer is
+        emitted verbatim and no LLM call is made.
+        """
+        plan = state.get("plan") or []
+        if plan and plan[0].action_name == "direct_answer":
+            answer = str(plan[0].args.get("answer", ""))
+            logger.info("Direct answer (no execution): %s", answer[:120])
+            return {"messages": [AIMessage(content=answer)], "status": "completed"}
+
         digest = json.dumps(state.get("execution_history", []), indent=2, default=str)[
             :4000
         ]

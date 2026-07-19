@@ -8,8 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from langchain.messages import AIMessage
 
 from utils.agent import CodingAgent
+from utils.state import ActionPlan
 from utils.tools import (
     _safe_resolve,
     read_file,
@@ -108,3 +110,33 @@ class TestTools:
         ):
             out = run_terminal("sleep 999", timeout=0.01)
         assert out["returncode"] == 124
+
+
+class TestDirectAnswer:
+    """Direct-answer short-circuit: skip execution when no tool use is needed."""
+
+    def test_parse_accepts_direct_answer(self) -> None:
+        plan = CodingAgent._parse_plan(
+            json.dumps([{"action_name": "direct_answer", "args": {"answer": "hi"}}])
+        )
+        assert len(plan) == 1
+        assert plan[0].action_name == "direct_answer"
+        assert plan[0].args["answer"] == "hi"
+
+    def test_plan_router_skips_executor_for_direct_answer(self) -> None:
+        ag = CodingAgent()
+        direct = [ActionPlan(action_name="direct_answer", args={"answer": "hi"})]
+        normal = [ActionPlan(action_name="think", args={"thought": "x"})]
+        assert ag.plan_router({"plan": direct}) == "reporter"
+        assert ag.plan_router({"plan": normal}) == "executor"
+        assert ag.plan_router({"plan": []}) == "executor"
+
+    def test_reporter_emits_direct_answer_without_llm(self) -> None:
+        # No init_model(): _chat is None, so _llm() would raise if called.
+        ag = CodingAgent()
+        plan = [ActionPlan(action_name="direct_answer", args={"answer": "Hello"})]
+        out = ag.reporter({"plan": plan, "execution_history": [], "task": "say hello"})
+        assert out["status"] == "completed"
+        assert isinstance(out["messages"], list)
+        assert isinstance(out["messages"][0], AIMessage)
+        assert out["messages"][0].content == "Hello"
