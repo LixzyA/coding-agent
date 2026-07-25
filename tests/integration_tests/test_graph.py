@@ -1,7 +1,7 @@
 import os
 
 import pytest
-from langchain.messages import HumanMessage
+from langchain_core.messages import HumanMessage
 
 from graph import graph
 

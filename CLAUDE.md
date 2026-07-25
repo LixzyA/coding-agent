@@ -68,7 +68,8 @@ the model can answer the prompt directly.
 
 All tool calls are deterministic Python — no LLM involved per step. `run_terminal` outputs
 are classified by heuristic: `pytest` → `test_results`, `ruff`/`mypy` → `linter_errors`,
-everything else → `terminal_output`.
+everything else → `terminal_output`. See `.claude/skills/add-tool/SKILL.md` for the
+step-by-step checklist when wiring up a new tool.
 
 ### Reporter
 
@@ -81,17 +82,37 @@ All file reads/writes resolve through `_safe_resolve(path, root)` which rejects 
 escaping the workspace root (`AGENT_WORKSPACE` env var, default `.`). `run_terminal` enforces
 a command allowlist and always uses `shell=False` (no shell injection). Timeout default 30 s.
 
+## Coding Conventions
+
+- **Type hints are mandatory.** `mypy --strict` is a CI gate — every function, including
+  tool functions in `tools.py`, needs complete parameter and return annotations. Prefer
+  `X | None` over `Optional[X]` (3.11 baseline).
+- **Named constants, not magic numbers.** `MAX_ITER`, the `run_terminal` timeout (30s
+  default), and the execution-history truncation (4K) are named constants — follow that
+  pattern for any new limit rather than inlining a literal.
+- **Docstrings on every tool in `tools.py`.** One-line summary plus `Args:` / `Returns:`.
+  The docstring is also what the planner prompt shows the LLM as the description of that
+  action, so keep it accurate and current.
+- **Pydantic v2 for structured LLM output, not dataclasses.** `ActionPlan` and any new
+  structured output the planner or reporter produces should be a `BaseModel` with
+  `Field(..., description=...)` — the prompt can point at those descriptions directly
+  instead of duplicating them in prose.
+- **Naming.** `snake_case` for functions and tool names — a tool's function name should
+  match the `action_name` string the planner emits for it, exactly. `PascalCase` for
+  Pydantic models and TypedDicts. `SCREAMING_SNAKE_CASE` for module-level constants.
+- **New nodes or tools ship with a test.** Mirror the structure in
+  `tests/unit_tests/test_agent.py`; mock the HF client so new tests stay in the
+  offline-safe suite instead of requiring `HF_TOKEN` + network.
+- **Confirm idempotency before adding retries.** `run_terminal` in particular should not
+  be retried automatically unless the underlying command is known to be safe to repeat.
+- **Tool failure convention: `[fill in]`.** State here whether a tool signals failure by
+  raising (caught by `executor`, logged into `execution_history`) or by returning an
+  error value. Whichever it is, keep every tool consistent — `step_router` needs to
+  reason about failure the same way regardless of which tool failed.
+
 ## Gotchas
 
 - **HF_TOKEN.** `CodingAgent.init_model` requires `HF_TOKEN` env var; without it the model is
   left uninitialized and the graph imports offline. `HF_MODEL_ID` env var overrides the default
   model id at the graph level (implemented).
-- **Offline-safe import.** `init_model` no longer raises at import time — only at invoke time.
-  This means unit tests can import the graph without an API key.
-- **Plan-then-execute is single-pass.** The graph does not replan after execution. It runs the
-  planner's steps exactly once, then reports. If the plan fails, the reporter is told to say so
-  plainly. Replan is an easy extension — add a `replan_router` after reporter that loops back
-  to planner when `status != "completed"`.
-- **Tests are 16 offline unit tests** (plan parsing, tool sandbox, graph is Pregel) plus one
-  gated integration test (`pytest.mark.langsmith` — needs HF_TOKEN + network).
 - **UV is canonical.** `uv sync` + `uv run` everywhere. Python pinned to 3.11.15 via `.python-version`.

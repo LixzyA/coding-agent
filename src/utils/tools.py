@@ -1,17 +1,13 @@
 """Codebase interaction tools for the coding agent.
 
-Plain functions are used by the plan-then-execute graph's executor node (no
-LLM). The ``@tool``-wrapped variants are exposed for any ReAct-style consumer
-and kept import-compatible with the original ``ripgrep_tool`` name.
+Plain functions used by the plan-then-execute graph's executor node (no LLM).
 """
 
+import asyncio
 import logging
 import os
 import shlex
-import subprocess
 from pathlib import Path
-
-from langchain.tools import tool
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +29,6 @@ _ALLOWED_TERMINAL = frozenset(
         "grep",
         "python",
         "python3",
-        "pip",
-        "pip3",
         "uv",
         "ruff",
         "mypy",
@@ -58,10 +52,9 @@ def _safe_resolve(path: str, root: Path | None = None) -> Path:
     return resolved
 
 
-def read_file(path: str, root: Path | str | None = None) -> str:
+def read_file(path: str) -> str:
     """Read a text file inside the workspace."""
-    base = Path(root).resolve() if root is not None else WORKSPACE
-    target = _safe_resolve(path, base)
+    target = _safe_resolve(path)
     if not target.is_file():
         return f"Error: not a file: {path}"
     try:
@@ -70,10 +63,9 @@ def read_file(path: str, root: Path | str | None = None) -> str:
         return f"Error reading {path}: {exc}"
 
 
-def write_file(path: str, content: str, root: Path | str | None = None) -> str:
+def write_file(path: str, content: str) -> str:
     """Write text to a file inside the workspace, creating parent dirs."""
-    base = Path(root).resolve() if root is not None else WORKSPACE
-    target = _safe_resolve(path, base)
+    target = _safe_resolve(path)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
@@ -82,8 +74,16 @@ def write_file(path: str, content: str, root: Path | str | None = None) -> str:
         return f"Error writing {path}: {exc}"
 
 
-def run_terminal(cmd: str, cwd: str = ".", timeout: float = 30.0) -> dict[str, object]:
-    """Run an allowlisted command safely (no shell) and capture its output."""
+def _resolve_terminal_argv(
+    cmd: str, cwd: str
+) -> tuple[list[str], Path] | dict[str, object]:
+    """Validate and resolve a terminal command into ``(argv, base_cwd)``.
+
+    Used by ``arun_terminal``: allowlist, cwd-escape, and Windows ``cmd /c``
+    logic live in one place. Returns an error dict (returncode 2) on the first
+    validation failure; otherwise the ``(argv, base)`` tuple to spawn. ``shell``
+    is never used, so there is no shell-injection vector.
+    """
     argv = shlex.split(cmd.strip())
     if not argv:
         return {"returncode": 2, "stdout": "", "stderr": "empty command"}
@@ -102,77 +102,82 @@ def run_terminal(cmd: str, cwd: str = ".", timeout: float = 30.0) -> dict[str, o
         }
 
     if os.name == "nt":
+        # Windows shims through cmd /c; untested by CI (project runs Linux/WSL).
         argv = ["cmd", "/c", cmd]
-    else:
-        argv = shlex.split(cmd)
+    return argv, base
+
+
+def _spawn_error(exc: OSError) -> dict[str, object]:
+    """Map a subprocess spawn ``OSError`` to a consistent arun_terminal error dict.
+
+    A spawn failure (binary missing or not executable — e.g. a WSL ``rg.exe``
+    shadowed on PATH that Linux can't exec) is returned as a normal error dict
+    so the executor/reporter can reason about it like any other tool failure
+    instead of letting the exception crash the graph run. 127 = command not
+    found (``FileNotFoundError``), 126 = found but not executable (any other
+    ``OSError`` such as ``PermissionError``); matches shell conventions.
+    """
+    code = 127 if isinstance(exc, FileNotFoundError) else 126
+    where = f": {exc.filename!r}" if exc.filename else ""
+    return {"returncode": code, "stdout": "", "stderr": f"{exc.strerror or exc}{where}"}
+
+
+async def arun_terminal(
+    cmd: str, cwd: str = ".", timeout: float = 30.0
+) -> dict[str, object]:
+    """Run an allowlisted command non-blocking (no shell); capture its output.
+
+    The executor dispatches the ``run_terminal`` action here. The process is
+    spawned with ``asyncio.create_subprocess_exec`` (no shell — no injection
+    vector) and both pipes are drained concurrently via ``proc.communicate()``
+    to avoid the deadlock that sequential ``stdout``/``stderr`` reads hit when
+    a pipe fills its buffer before the other is drained. On timeout the child
+    is killed and reaped: ``asyncio.wait_for`` cancels the communicate task but
+    does NOT terminate the OS process, so an explicit ``kill`` + ``wait`` is
+    required or the child is orphaned and the pipe FDs leak.
+
+    Args:
+        cmd: command string; argv[0] must be in ``_ALLOWED_TERMINAL``.
+        cwd: working directory resolved under ``WORKSPACE`` (``.`` = workspace).
+        timeout: seconds before the process is killed; returns returncode 124.
+
+    Returns:
+        ``{"returncode": int, "stdout": str, "stderr": str}``. Decoding uses
+        ``errors="replace"`` — mirroring ``read_file``'s defensive decode. A
+        spawn failure (binary missing or not executable) returns a 127/126 error
+        dict rather than raising, so the executor treats it like any other tool
+        failure.
+    """
+    resolved = _resolve_terminal_argv(cmd, cwd)
+    if isinstance(resolved, dict):
+        return resolved
+    argv, base = resolved
 
     try:
-        proc = subprocess.run(
-            argv,
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
             cwd=str(base),
-            shell=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
-    except subprocess.TimeoutExpired:
+    except OSError as exc:
+        return _spawn_error(exc)
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
         return {"returncode": 124, "stdout": "", "stderr": "timeout"}
+
+    stdout = ((stdout_b or b"").decode("utf-8", errors="replace"))[:_MAX_OUTPUT]
+    stderr = ((stderr_b or b"").decode("utf-8", errors="replace"))[:_MAX_OUTPUT]
     return {
-        "returncode": proc.returncode,
-        "stdout": (proc.stdout or "")[:_MAX_OUTPUT],
-        "stderr": (proc.stderr or "")[:_MAX_OUTPUT],
+        "returncode": proc.returncode if proc.returncode is not None else 1,
+        "stdout": stdout,
+        "stderr": stderr,
     }
 
 
 def think(thought: str) -> str:
     """No-op recorder for explicit reasoning steps in the plan."""
     return thought
-
-
-def ripgrep(query: str, path: str = ".") -> str:
-    """Search the workspace using ripgrep, returning matching lines."""
-    base = Path(path).resolve() if path not in {".", ""} else WORKSPACE
-    if not base.is_relative_to(WORKSPACE):
-        return f"Error: path escapes workspace: {path}"
-    res = run_terminal(
-        f"rg --line-number --no-heading {shlex.quote(query)} .",
-        cwd=str(base),
-    )
-    if res["returncode"] == 0:
-        return str(res["stdout"])
-    return f"rg failed: {res['stderr']}"
-
-
-# --- @tool wrappers (ReAct/bind_tools consumers) ------------------------------
-@tool
-def ripgrep_tool(query: str, path: str = ".") -> str:
-    """Search the codebase with ripgrep; returns matching lines."""
-    return ripgrep(query, path)
-
-
-@tool
-def read_file_tool(path: str) -> str:
-    """Read a file from the workspace and return its contents."""
-    return read_file(path)
-
-
-@tool
-def write_file_tool(path: str, content: str) -> str:
-    """Write content to a file in the workspace (creates parent dirs)."""
-    return write_file(path, content)
-
-
-@tool
-def run_terminal_tool(cmd: str) -> str:
-    """Run an allowlisted shell command and return its captured output."""
-    out = run_terminal(cmd)
-    return (
-        f"$ {cmd}\nreturncode={out['returncode']}\n"
-        f"stdout:\n{out['stdout']}\nstderr:\n{out['stderr']}"
-    )
-
-
-@tool
-def think_tool(thought: str) -> str:
-    """Record a reasoning step; returns the thought unchanged."""
-    return think(thought)

@@ -3,7 +3,7 @@
 from operator import add
 from typing import Annotated, Any, Literal, TypedDict
 
-from langchain.messages import AnyMessage
+from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 from pydantic import BaseModel
 

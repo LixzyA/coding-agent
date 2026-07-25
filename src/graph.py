@@ -8,12 +8,19 @@ needs no tool use), ``plan_router`` routes straight to ``reporter`` and the
 executor never runs. ``executor`` otherwise loops over the planner's ActionPlan
 list one step per superstep; ``step_router`` hands off to ``reporter`` once the
 plan is exhausted or the iteration cap is hit.
+
+The planner/executor/reporter nodes are ``async def`` and perform non-blocking
+I/O. The graph is therefore **async-only**: drive it with ``ainvoke`` /
+``astream`` (as LangGraph Server/Studio and the integration test already do).
+A synchronous ``graph.invoke()`` raises under LangGraph because at least one
+node is a coroutine function.
 """
 
 import logging
 import os
 
 from dotenv import load_dotenv
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from utils.agent import CodingAgent
@@ -42,4 +49,5 @@ builder.add_edge(START, "planner")
 builder.add_conditional_edges("planner", agent.plan_router, ["executor", "reporter"])
 builder.add_conditional_edges("executor", agent.step_router, ["executor", "reporter"])
 builder.add_edge("reporter", END)
-graph = builder.compile(name="coding-agent")
+checkpointer = InMemorySaver()
+graph = builder.compile(name="coding-agent", checkpointer=checkpointer)
