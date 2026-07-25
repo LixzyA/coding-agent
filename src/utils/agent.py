@@ -35,7 +35,7 @@ PLANNER_PROMPT = """You plan a coding task as a STRICT JSON array of steps. Each
 
 - read_file:     {"path": "<relative path>"}
 - write_file:    {"path": "<relative path>", "content": "<full new file text>"}
-- run_terminal:  {"cmd": "<command>"}  # allowed: rg, ls, cat, find, grep, python, pip, uv, ruff, mypy, pytest, git
+- run_terminal:  {"cmd": "<command>"}  # allowed: rg, ls, cat, find, grep, python, uv, ruff, mypy, pytest, git
 - think:         {"thought": "<reasoning>"}
 - direct_answer: {"answer": "<your full answer to the user>"}  # use ONLY when the task needs no file or tool action
 
