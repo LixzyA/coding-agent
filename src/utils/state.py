@@ -12,7 +12,12 @@ class ActionPlan(BaseModel):
     """Plan for each user query."""
 
     action_name: Literal[
-        "read_file", "write_file", "run_terminal", "think", "direct_answer"
+        "read_file",
+        "list_files",
+        "write_file",
+        "run_terminal",
+        "search_web",
+        "direct_answer",
     ]
     args: dict[str, Any]
 
@@ -26,13 +31,4 @@ class State(TypedDict):
     current_step: int
     task: str
 
-    terminal_output: str
-    test_results: str
-    linter_errors: str
     execution_history: Annotated[list[dict[str, Any]], add]
-
-    edited_file: list[str]
-    opened_file: list[str]
-
-    status: str
-    iterations: int

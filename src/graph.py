@@ -7,7 +7,7 @@ Loads the plan-then-execute coding-agent graph:
 needs no tool use), ``plan_router`` routes straight to ``reporter`` and the
 executor never runs. ``executor`` otherwise loops over the planner's ActionPlan
 list one step per superstep; ``step_router`` hands off to ``reporter`` once the
-plan is exhausted or the iteration cap is hit.
+plan is exhausted.
 
 The planner/executor/reporter nodes are ``async def`` and perform non-blocking
 I/O. The graph is therefore **async-only**: drive it with ``ainvoke`` /
@@ -18,6 +18,7 @@ node is a coroutine function.
 
 import logging
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 from langgraph.checkpoint.memory import InMemorySaver
@@ -26,7 +27,8 @@ from langgraph.graph import END, START, StateGraph
 from utils.agent import CodingAgent
 from utils.state import State as AgentState
 
-load_dotenv()
+load_dotenv(Path.cwd() / ".env", override=False)
+load_dotenv(Path.home() / ".coding-agent" / ".env", override=False)
 
 # ponytail: model id via env var with a sane default; HF_TOKEN still required at runtime.
 DEFAULT_MODEL_ID = os.getenv("HF_MODEL_ID", "google/gemma-4-31B-it")

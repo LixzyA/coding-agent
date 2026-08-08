@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, sentinel
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -14,8 +14,9 @@ from utils.state import ActionPlan
 from utils.tools import (
     _safe_resolve,
     arun_terminal,
+    list_files,
     read_file,
-    think,
+    search_web,
     write_file,
 )
 
@@ -27,10 +28,10 @@ pytestmark = pytest.mark.anyio
 class TestParsePlan:
     def test_valid_array(self) -> None:
         plan = CodingAgent._parse_plan(
-            json.dumps([{"action_name": "think", "args": {"thought": "hello"}}])
+            json.dumps([{"action_name": "read_file", "args": {"path": "foo.py"}}])
         )
         assert len(plan) == 1, plan
-        assert plan[0].action_name == "think"
+        assert plan[0].action_name == "read_file"
 
     def test_with_markdown_fence(self) -> None:
         plan = CodingAgent._parse_plan(
@@ -46,29 +47,21 @@ class TestParsePlan:
         assert len(plan) == 1
         assert plan[0].action_name == "run_terminal"
 
-    def test_invalid_json_falls_back_to_think(self) -> None:
-        plan = CodingAgent._parse_plan("not json at all")
-        assert len(plan) == 1
-        assert plan[0].action_name == "think"
+    def test_invalid_json_raises(self) -> None:
+        with pytest.raises(ValueError, match="Invalid planner output"):
+            CodingAgent._parse_plan("not json at all")
 
-    def test_empty_array_falls_back(self) -> None:
-        plan = CodingAgent._parse_plan("[]")
-        assert len(plan) == 1
-        assert plan[0].action_name == "think"
+    def test_empty_array_raises(self) -> None:
+        with pytest.raises(ValueError, match="empty plan"):
+            CodingAgent._parse_plan("[]")
 
-    def test_unknown_action_skipped(self) -> None:
-        plan = CodingAgent._parse_plan(
-            '[{"action_name":"fire_missiles","args":{}},{"action_name":"think","args":{"thought":"safe"}}]'
-        )
-        assert len(plan) == 1
-        assert plan[0].action_name == "think"
+    def test_unknown_action_raises(self) -> None:
+        with pytest.raises(ValueError, match="Invalid planner output"):
+            CodingAgent._parse_plan('[{"action_name":"fire_missiles","args":{}}]')
 
-    def test_non_dict_entries_skipped(self) -> None:
-        plan = CodingAgent._parse_plan(
-            '[["bad"], {"action_name":"think", "args":{"thought":"survives"}}]'
-        )
-        assert len(plan) == 1
-        assert plan[0].args["thought"] == "survives"
+    def test_non_dict_entries_raise(self) -> None:
+        with pytest.raises(ValueError, match="Invalid planner output"):
+            CodingAgent._parse_plan('[["bad"]]')
 
 
 class TestTools:
@@ -93,8 +86,38 @@ class TestTools:
             r = read_file("nope.txt")
         assert r.startswith("Error:")
 
-    def test_think_passthrough(self) -> None:
-        assert think("hello") == "hello"
+    def test_list_files_is_cross_platform_and_bounded_to_workspace(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "app.py").write_text("", encoding="utf-8")
+        (tmp_path / ".git").mkdir()
+        (tmp_path / ".git" / "secret").write_text("", encoding="utf-8")
+
+        with patch("utils.tools.WORKSPACE", tmp_path):
+            output = list_files()
+
+        assert output == "src/app.py"
+
+
+class TestModelConfiguration:
+    def test_model_allows_complete_code_generation(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HF_TOKEN", "test-token")
+        with (
+            patch(
+                "utils.agent.HuggingFaceEndpoint", return_value=sentinel.endpoint
+            ) as endpoint,
+            patch("utils.agent.ChatHuggingFace"),
+        ):
+            CodingAgent().init_model("test/model")
+
+        endpoint.assert_called_once_with(
+            model="test/model",
+            max_new_tokens=4096,
+            repetition_penalty=1.03,
+        )
 
 
 class TestDirectAnswer:
@@ -111,7 +134,7 @@ class TestDirectAnswer:
     def test_plan_router_skips_executor_for_direct_answer(self) -> None:
         ag = CodingAgent()
         direct = [ActionPlan(action_name="direct_answer", args={"answer": "hi"})]
-        normal = [ActionPlan(action_name="think", args={"thought": "x"})]
+        normal = [ActionPlan(action_name="read_file", args={"path": "x"})]
         assert ag.plan_router({"plan": direct}) == "reporter"
         assert ag.plan_router({"plan": normal}) == "executor"
         assert ag.plan_router({"plan": []}) == "executor"
@@ -123,7 +146,6 @@ class TestDirectAnswer:
         out = await ag.reporter(
             {"plan": plan, "execution_history": [], "task": "say hello"}
         )
-        assert out["status"] == "completed"
         assert isinstance(out["messages"], list)
         assert isinstance(out["messages"][0], AIMessage)
         assert out["messages"][0].content == "Hello"
@@ -144,9 +166,53 @@ class TestAsyncTools:
         assert "disallowed" in str(out["stderr"])
 
     async def test_arun_terminal_timeout(self) -> None:
-        out = await arun_terminal("sleep 5", timeout=0.1)
+        out = await arun_terminal('python -c "import time; time.sleep(5)"', timeout=0.1)
         assert out["returncode"] == 124
         assert "timeout" in str(out["stderr"])
+
+    async def test_search_web_normalizes_bounded_sources(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("TAVILY_API_KEY", "test-key")
+        calls: dict[str, object] = {}
+
+        class FakeClient:
+            def __init__(self, api_key: str) -> None:
+                calls["api_key"] = api_key
+
+            async def search(self, query: str, **kwargs: object) -> dict[str, object]:
+                calls["query"] = query
+                calls["kwargs"] = kwargs
+                return {
+                    "results": [
+                        {
+                            "title": "Example",
+                            "url": "https://example.com",
+                            "content": "a" * 500,
+                        },
+                        {"title": "Missing URL", "content": "ignored"},
+                    ]
+                }
+
+        monkeypatch.setattr("utils.tools.AsyncTavilyClient", FakeClient)
+        out = await search_web("current events", max_results=3, time_range="week")
+        assert calls["api_key"] == "test-key"
+        assert calls["query"] == "current events"
+        assert out["results"] == [
+            {
+                "title": "Example",
+                "url": "https://example.com",
+                "content": "a" * 400,
+            }
+        ]
+
+    async def test_search_web_missing_key_returns_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+        out = await search_web("current events")
+        assert out["results"] == []
+        assert "TAVILY_API_KEY" in str(out["error"])
 
 
 class TestAsyncExecutor:
@@ -158,11 +224,6 @@ class TestAsyncExecutor:
         state = {
             "plan": plan,
             "current_step": 0,
-            "edited_file": [],
-            "opened_file": [],
-            "terminal_output": "",
-            "test_results": "",
-            "linter_errors": "",
             "execution_history": [],
         }
         with patch("utils.tools.WORKSPACE", tmp_path):
@@ -180,11 +241,6 @@ class TestAsyncExecutor:
         state = {
             "plan": plan,
             "current_step": 0,
-            "edited_file": [],
-            "opened_file": [],
-            "terminal_output": "",
-            "test_results": "",
-            "linter_errors": "",
             "execution_history": [],
         }
         err = PermissionError(13, "Permission denied", "rg")
@@ -199,6 +255,33 @@ class TestAsyncExecutor:
         assert entry["action"] == "run_terminal"
         assert "126" in str(entry["result"])  # 126 = not executable
         assert "Permission denied" in str(entry["result"])
+
+    async def test_executor_records_search_result(self) -> None:
+        ag = CodingAgent()
+        plan = [ActionPlan(action_name="search_web", args={"query": "Tavily"})]
+        state = {
+            "plan": plan,
+            "current_step": 0,
+            "execution_history": [],
+        }
+
+        async def fake_search(query: str, **kwargs: object) -> dict[str, object]:
+            assert query == "Tavily"
+            return {
+                "query": query,
+                "results": [
+                    {
+                        "title": "Tavily docs",
+                        "url": "https://docs.tavily.com",
+                        "content": "Search API docs",
+                    }
+                ],
+            }
+
+        with patch("utils.agent.search_web", side_effect=fake_search):
+            out = await ag.executor(state)
+        assert out["execution_history"][0]["action"] == "search_web"
+        assert "https://docs.tavily.com" in out["execution_history"][0]["result"]
 
 
 class TestSpawnFailure:

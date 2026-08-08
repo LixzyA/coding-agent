@@ -43,6 +43,28 @@ langgraph dev
 
 For more information on getting started with LangGraph Server, [see here](https://langchain-ai.github.io/langgraph/tutorials/langgraph-platform/local-server/).
 
+## Command-line REPL
+
+After installing the project and setting `HF_TOKEN`, start the interactive
+coding agent with:
+
+```shell
+coding-agent
+```
+
+Enter one coding task at each `agent>` prompt. Use `/help` to list commands and
+`/exit` (or `/quit`) to close the REPL. Each prompt runs as an independent task
+so previous graph state cannot leak into the next task.
+
+Configuration is loaded in this priority order:
+
+1. Existing process environment variables
+2. `.env` in the current project directory
+3. `~/.coding-agent/.env` for user-level fallback values
+
+This lets each project override shared defaults or credentials stored in the
+user-level file. Keep both environment files out of version control.
+
 ## How to customize
 
 1. **Define runtime context**: Modify the `Context` class in the `graph.py` file to expose the arguments you want to configure per assistant. For example, in a chatbot application you may want to define a dynamic system prompt or LLM to use. For more information on runtime context in LangGraph, [see here](https://langchain-ai.github.io/langgraph/agents/context/?h=context#static-runtime-context).
@@ -58,4 +80,3 @@ Follow-up requests extend the same thread. You can create an entirely new thread
 For more advanced features and examples, refer to the [LangGraph documentation](https://langchain-ai.github.io/langgraph/). These resources can help you adapt this template for your specific use case and build more sophisticated conversational agents.
 
 LangGraph Studio also integrates with [LangSmith](https://smith.langchain.com/) for more in-depth tracing and collaboration with teammates, allowing you to analyze and optimize your chatbot's performance.
-
